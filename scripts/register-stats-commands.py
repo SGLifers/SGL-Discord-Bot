@@ -18,7 +18,7 @@ def command():
         return {"type": 1, "name": name, "description": description, "options": options}
 
     member = option("member", "Linked Discord member", 6)
-    name = option("game-name", "Exact in-game name")
+    name = option("game-name", "Original Steam name; 20-character log truncation is handled automatically")
     reason = option("reason", "Audit reason", required=False)
     dates = [
         option(
