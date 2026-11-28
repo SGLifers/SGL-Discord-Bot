@@ -99,7 +99,7 @@ if __name__ == "__main__":
     request = urllib.request.Request(
         f"https://discord.com/api/v10/applications/{a.application_id}/guilds/{a.guild_id}/commands",
         data=json.dumps(command()).encode(),
-        headers={"Authorization": "Bot " + token, "Content-Type": "application/json"},
+        headers={"Authorization": "Bot " + token, "Content-Type": "application/json", "User-Agent": "DiscordBot (https://github.com/SGLifers/SGL-Discord-Bot, 0.6.2)"},
         method="POST",
     )
     with urllib.request.urlopen(request, timeout=10) as response:
