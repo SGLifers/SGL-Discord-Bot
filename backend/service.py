@@ -107,6 +107,42 @@ class Announcer:
     def __init__(self, config, repo, http, token_provider, now=lambda: int(time.time())):
         self.config, self.repo, self.http, self.token_provider, self.now = config, repo, http, token_provider, now
 
+    def current(self, authorization):
+        self.config.validate()
+        require(self.config.enabled, 503, "Announcements are disabled.")
+        host, _ = self.authorize(authorization)
+        state = self.repo.get(f"{self.config.guild}:{self.config.channel}:{host}")
+        entries = [(key, value) for key, value in state.get("entries", {}).items()
+                   if value.get("created", 0) > self.now() - 86400 and not value.get("closed")]
+        if not entries:
+            return {"status": "none"}
+        key, entry = max(entries, key=lambda pair: (pair[1]["created"], pair[0]))
+        require(entry.get("status") == "sent", 409, "Delivery needs review. Check the Discord channel.")
+        return {"status": "open", "announcementId": key, "code": entry["code"],
+                "lobbyName": entry.get("lobbyName", ""), "gamemode": entry.get("gamemode", ""),
+                "map": entry.get("map", ""), "openedAt": entry["created"]}
+
+    def authorize(self, authorization):
+        require(isinstance(authorization, str) and re.fullmatch(r"Bearer [A-Za-z0-9_-]{32,512}", authorization), 401, "Sign in with Discord.")
+        try:
+            user = self.http.json(self.config.identity_url.rstrip("/") + "/me", authorization)
+        except UpstreamError as error:
+            raise Problem(401 if error.status == 401 else 503, "Sign in again." if error.status == 401 else "Identity verification unavailable.") from None
+        host = user.get("discordId")
+        require(snowflake(host), 401, "No verified Discord identity.")
+        token = self.token_provider()
+        require(isinstance(token, str) and 20 <= len(token) <= 256 and not any(c.isspace() for c in token), 503, "Configure the Discord bot token.")
+        bot_auth = "Bot " + token
+        try:
+            member = self.http.json(f"https://discord.com/api/v10/guilds/{self.config.guild}/members/{host}", bot_auth)
+            require(member.get("user", {}).get("id") == host and not member.get("pending"), 403, "Join the Discord server before announcing.")
+            require(host in self.config.allowed_hosts or bool(self.config.host_roles.intersection(member.get("roles", []))), 403, "This account is not a permitted host.")
+            channel = self.http.json(f"https://discord.com/api/v10/channels/{self.config.channel}", bot_auth)
+            require(channel.get("guild_id") == self.config.guild and channel.get("type") in (0, 5), 503, "Configure a text channel in the selected server.")
+        except UpstreamError as error:
+            raise Problem(403 if error.status == 404 else 503, "Server membership or bot configuration could not be verified.", error.retry_after) from None
+        return host, bot_auth
+
     def announce(self, authorization, body):
         self.config.validate()
         require(self.config.enabled, 503, "Announcements are disabled.")
@@ -135,23 +171,7 @@ class Announcer:
         announcement_id = body.get("announcementId")
         require(action != "update" or isinstance(announcement_id, str) and re.fullmatch(r"[a-f0-9]{32}", announcement_id), 400, "An update requires its original announcement identity.")
         require(isinstance(request_id, str) and re.fullmatch(r"[a-f0-9]{32}", request_id), 400, "Invalid request identity.")
-        try:
-            user = self.http.json(self.config.identity_url.rstrip("/") + "/me", authorization)
-        except UpstreamError as error:
-            raise Problem(401 if error.status == 401 else 503, "Sign in again." if error.status == 401 else "Identity verification unavailable.") from None
-        host = user.get("discordId")
-        require(snowflake(host), 401, "No verified Discord identity.")
-        token = self.token_provider()
-        require(isinstance(token, str) and 20 <= len(token) <= 256 and not any(c.isspace() for c in token), 503, "Configure the Discord bot token.")
-        bot_auth = "Bot " + token
-        try:
-            member = self.http.json(f"https://discord.com/api/v10/guilds/{self.config.guild}/members/{host}", bot_auth)
-            require(member.get("user", {}).get("id") == host and not member.get("pending"), 403, "Join the Discord server before announcing.")
-            require(host in self.config.allowed_hosts or bool(self.config.host_roles.intersection(member.get("roles", []))), 403, "This account is not a permitted host.")
-            channel = self.http.json(f"https://discord.com/api/v10/channels/{self.config.channel}", bot_auth)
-            require(channel.get("guild_id") == self.config.guild and channel.get("type") in (0, 5), 503, "Configure a text channel in the selected server.")
-        except UpstreamError as error:
-            raise Problem(403 if error.status == 404 else 503, "Server membership or bot configuration could not be verified.", error.retry_after) from None
+        host, bot_auth = self.authorize(authorization)
         now = self.now()
         subject = f"{self.config.guild}:{self.config.channel}:{host}"
         if action == "update":

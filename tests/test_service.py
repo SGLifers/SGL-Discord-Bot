@@ -29,6 +29,10 @@ class Memory:
             self.state[host] = current
             return result
 
+    def get(self, host):
+        with self.lock:
+            return copy.deepcopy(self.state.get(host, {}))
+
 
 class FakeHttp:
     def __init__(self):
@@ -98,6 +102,52 @@ class Announcements(unittest.TestCase):
         self.assertNotIn(TOKEN, json.dumps(self.repo.state))
         self.assertNotIn(BOT, json.dumps(self.repo.state))
         self.assertNotIn("@everyone", body["content"])
+
+    def test_current_lobby_restores_confirmed_details_without_writes_or_messages(self):
+        self.service.announce('Bearer ' + TOKEN, {'code':'ABC123','requestId':'a'*32,'lobbyName':'Friday','gamemode':'SWAT','map':'Core'})
+        before = copy.deepcopy(self.repo.state)
+        writes = len(self.http.messages)
+        current = self.service.current('Bearer ' + TOKEN)
+        self.assertEqual(current, {'status':'open','announcementId':'a'*32,'code':'ABC123','lobbyName':'Friday','gamemode':'SWAT','map':'Core','openedAt':self.now})
+        self.assertEqual(self.repo.state, before)
+        self.assertEqual(len(self.http.messages), writes)
+        self.service.announce('Bearer ' + TOKEN, {'code':'ABC123','requestId':'b'*32,'action':'close'})
+        self.assertEqual(self.service.current('Bearer ' + TOKEN), {'status':'none'})
+
+    def test_current_lobby_is_owned_destination_scoped_and_expires(self):
+        self.send()
+        self.http.user = {'discordId':'423456789012345678'}
+        self.http.member = {'user': {'id':'423456789012345678'}, 'roles':[]}
+        self.problem(403, lambda:self.service.current('Bearer '+TOKEN))
+        self.service.config = replace(CONFIG, allowed_hosts=frozenset({HOST, '423456789012345678'}))
+        self.assertEqual(self.service.current('Bearer '+TOKEN), {'status':'none'})
+        self.http.user = {'discordId':HOST}; self.http.member = {'user':{'id':HOST},'roles':[]}
+        self.service.config = replace(CONFIG, channel='623456789012345678')
+        self.assertEqual(self.service.current('Bearer '+TOKEN), {'status':'none'})
+        self.service.config = CONFIG
+        self.now += 86401
+        self.assertEqual(self.service.current('Bearer '+TOKEN),{'status':'none'})
+        self.problem(401,lambda:self.service.current('Bearer wrong'))
+
+    def test_current_lobby_does_not_claim_uncertain_delivery(self):
+        self.http.timeout_after_post = True
+        self.problem(503, self.send)
+        before = copy.deepcopy(self.repo.state)
+        self.problem(409, lambda:self.service.current('Bearer '+TOKEN))
+        self.assertEqual(self.repo.state, before)
+
+    def test_current_route_is_authenticated_read_only_and_not_cached(self):
+        self.send()
+        event = {'requestContext':{'http':{'method':'GET'}}, 'rawPath':'/announcements/current', 'headers':{'Authorization':'Bearer '+TOKEN}}
+        with patch('handler.service', return_value=self.service):
+            result = handler(event, None)
+            self.assertEqual(result['statusCode'], 200)
+            self.assertEqual(result['headers']['Cache-Control'], 'no-store')
+            self.assertEqual(json.loads(result['body'])['announcementId'], 'a'*32)
+            event['queryStringParameters'] = {'host':HOST}
+            self.assertEqual(handler(event,None)['statusCode'],400)
+            event.pop('queryStringParameters'); event['headers'] = {}
+            self.assertEqual(handler(event,None)['statusCode'],401)
 
     def test_replay_is_deduplicated(self):
         self.send()

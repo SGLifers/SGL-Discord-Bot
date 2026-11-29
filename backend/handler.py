@@ -10,6 +10,10 @@ class DynamoRepository:
     def __init__(self, table):
         self.table = table
 
+    def get(self, host):
+        item = self.table.get_item(Key={"pk": "HOST#" + host}, ConsistentRead=True).get("Item")
+        return json.loads(item["state"]) if item else {}
+
     def edit(self, host, callback):
         for _ in range(8):
             item = self.table.get_item(Key={"pk": "HOST#" + host}, ConsistentRead=True).get("Item")
@@ -62,6 +66,11 @@ def handler(event, context):
             return forward(event)
         if path == "/health" and method == "GET":
             return response(200, {"service": "SGL Hosting", "enabled": os.environ.get("ANNOUNCEMENTS_ENABLED", "false") == "true", "lobbyActions": ["open", "close", "update"]})
+        if path == "/announcements/current" and method == "GET":
+            if event.get("queryStringParameters"):
+                raise Problem(400, "Current lobby has no query parameters.")
+            headers = {k.lower(): v for k, v in event.get("headers", {}).items()}
+            return response(200, service().current(headers.get("authorization", "")))
         if path != "/announcements" or method != "POST":
             return response(404, {"error": "Not found."})
         raw = event.get("body", "")
