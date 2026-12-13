@@ -303,6 +303,24 @@ class Announcements(unittest.TestCase):
     def close(self, code="ABC123", request="c" * 32):
         return self.service.announce("Bearer " + TOKEN, {"code": code, "requestId": request, "action": "close"})
 
+    def test_bound_close_cannot_target_reopened_code(self):
+        self.send()
+        self.close(request='b'*32)
+        self.now += 100
+        self.send(request='c'*32)
+        count = len(self.http.edits)
+        body = {'code':'ABC123', 'action':'close', 'requestId':'d'*32, 'announcementId':'a'*32}
+        self.assertEqual(self.service.announce('Bearer '+TOKEN, body)['status'], 'closed')
+        self.assertEqual(len(self.http.edits), count)
+        self.assertEqual(self.service.current('Bearer '+TOKEN)['announcementId'], 'c'*32)
+        body['announcementId'] = 'c'*32
+        self.problem(409, lambda:self.service.announce('Bearer '+TOKEN, body))
+        body['requestId'] = 'e'*32
+        body['announcementId'] = 'f'*32
+        self.problem(404, lambda:self.service.announce('Bearer '+TOKEN, body))
+        body['announcementId'] = None
+        self.problem(400, lambda:self.service.announce('Bearer '+TOKEN, body))
+
     def test_close_edits_the_original_message_without_another_post(self):
         opened = self.send(name="Friday **games**")
         self.assertEqual(self.close()["lobbyStatus"], "closed")

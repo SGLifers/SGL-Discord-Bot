@@ -170,6 +170,7 @@ class Announcer:
             require(len(map_name.encode("utf-16-le")) <= 240, 400, "Map names may contain up to 120 characters.")
         announcement_id = body.get("announcementId")
         require(action != "update" or isinstance(announcement_id, str) and re.fullmatch(r"[a-f0-9]{32}", announcement_id), 400, "An update requires its original announcement identity.")
+        require(action != "close" or "announcementId" not in body or isinstance(announcement_id, str) and re.fullmatch(r"[a-f0-9]{32}", announcement_id), 400, "Invalid lobby announcement identity.")
         require(isinstance(request_id, str) and re.fullmatch(r"[a-f0-9]{32}", request_id), 400, "Invalid request identity.")
         host, bot_auth = self.authorize(authorization)
         now = self.now()
@@ -177,7 +178,7 @@ class Announcer:
         if action == "update":
             return self.update(subject, host, bot_auth, code, request_id, announcement_id, gamemode, now, map_name)
         if action == "close":
-            return self.close(subject, host, bot_auth, code, request_id, now)
+            return self.close(subject, host, bot_auth, code, request_id, now, announcement_id)
 
         def claim(state):
             entries = {k: v for k, v in state.get("entries", {}).items() if v["created"] > now - 86400}
@@ -241,7 +242,7 @@ class Announcer:
             return {"status": "sent", "messageId": posted["id"], "announcementId": canonical, "lobbyStatus": "open"}
         return self.repo.edit(subject, complete)
 
-    def close(self, subject, host, bot_auth, code, request_id, now):
+    def close(self, subject, host, bot_auth, code, request_id, now, announcement_id=None):
         def claim(state):
             entries = {k: v for k, v in state.get("entries", {}).items() if v["created"] > now - 86400}
             require(request_id not in entries and not any(request_id in v.get("updates", {}) for v in entries.values()), 409, "Request identity was already used for another action.")
@@ -250,6 +251,9 @@ class Announcer:
             canonical = next((k for k, v in entries.items() if request_id in v.get("closeRequestIds", [])), None)
             if canonical:
                 require(entries[canonical]["code"] == code, 409, "Request identity was used for another lobby.")
+                require(announcement_id is None or canonical == announcement_id, 409, "Request identity was used for another announcement.")
+            elif announcement_id is not None:
+                canonical = announcement_id if announcement_id in entries and entries[announcement_id]["code"] == code else None
             else:
                 matches = [(k, v) for k, v in entries.items() if v["code"] == code]
                 canonical = max(matches, key=lambda pair: (pair[1]["created"], pair[0]))[0] if matches else None
